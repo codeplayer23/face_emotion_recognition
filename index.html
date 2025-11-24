@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Facial Emotion Recognition</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen flex items-center justify-center">
+
+  <div class="max-w-4xl w-full mx-4 bg-slate-800 shadow-xl rounded-2xl p-8 border border-slate-700 space-y-8">
+
+    <header class="text-center space-y-2">
+      <h1 class="text-2xl md:text-3xl font-bold">Facial Emotion Recognition</h1>
+      <p class="text-sm text-slate-300">
+        Browser-based webcam
+      </p>
+    </header>
+
+    <section class="grid md:grid-cols-2 gap-6 items-start">
+
+      <div class="space-y-4">
+        <h2 class="text-lg font-semibold">Live Prediction</h2>
+
+        <div class="p-4 rounded-xl bg-slate-900 border border-slate-700">
+          <p class="text-sm text-slate-400">Predicted Emotion</p>
+          <p id="emotionLabel" class="mt-1 text-3xl font-bold text-emerald-400 tracking-wide">--</p>
+          <p id="confidenceText" class="mt-1 text-xs text-slate-400"></p>
+        </div>
+
+        <div class="p-4 rounded-xl bg-slate-900 border border-slate-700">
+          <p class="text-sm text-slate-400 mb-1">Suggestion</p>
+          <p id="suggestionText" class="text-sm text-slate-200">
+            Click <span class="font-semibold">Start Camera</span> to receive real-time feedback on your expression.
+          </p>
+        </div>
+
+        <p id="statusText" class="text-xs text-slate-400">
+          Waiting for you to start the camera…
+        </p>
+      </div>
+
+      <!-- RIGHT: camera preview + buttons -->
+      <div class="space-y-4">
+        <h2 class="text-lg font-semibold">Camera</h2>
+        <p class="text-xs text-slate-400">
+          You’ll be asked once to allow camera access.
+        </p>
+
+        <div class="aspect-video w-full bg-black border border-slate-700 rounded-xl overflow-hidden flex items-center justify-center">
+          <video id="video" autoplay playsinline class="w-full h-full object-cover hidden"></video>
+          <div id="videoPlaceholder" class="text-center text-slate-500 text-sm px-4">
+            Camera preview will appear here after you click
+            <span class="font-semibold text-slate-200">"Start Camera"</span> and grant permission.
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-3">
+          <button id="startCameraBtn"
+                  class="px-4 py-2.5 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-900 font-semibold shadow-md transition">
+            🎥 Start Camera
+          </button>
+          <button id="stopCameraBtn"
+                  class="px-4 py-2.5 rounded-full bg-rose-500 hover:bg-rose-400 text-slate-900 font-semibold shadow-md transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  disabled>
+            ⏹ Stop Camera
+          </button>
+        </div>
+
+        <canvas id="canvas" class="hidden"></canvas>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const startBtn = document.getElementById("startCameraBtn");
+    const stopBtn = document.getElementById("stopCameraBtn");
+    const videoEl = document.getElementById("video");
+    const placeholderEl = document.getElementById("videoPlaceholder");
+    const statusText = document.getElementById("statusText");
+    const emotionLabel = document.getElementById("emotionLabel");
+    const confidenceText = document.getElementById("confidenceText");
+    const suggestionText = document.getElementById("suggestionText");
+    const canvas = document.getElementById("canvas");
+
+    let camStream = null;
+    let isSending = false;
+    let intervalId = null;
+
+    async function startCamera() {
+      if (camStream) return;
+
+      try {
+        statusText.textContent = "Requesting camera access from browser...";
+        statusText.classList.remove("text-rose-400");
+        statusText.classList.add("text-slate-400");
+
+        camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+
+        videoEl.srcObject = camStream;
+        videoEl.classList.remove("hidden");
+        placeholderEl.classList.add("hidden");
+
+        statusText.textContent = "Camera running. Sending frames to backend for emotion prediction...";
+        startBtn.textContent = "Camera Running";
+        startBtn.disabled = true;
+        startBtn.classList.remove("bg-sky-500", "hover:bg-sky-400");
+        startBtn.classList.add("bg-sky-600", "opacity-80");
+
+        stopBtn.disabled = false;
+
+        videoEl.addEventListener("loadedmetadata", () => {
+          canvas.width = videoEl.videoWidth;
+          canvas.height = videoEl.videoHeight;
+          intervalId = setInterval(captureAndSendFrame, 700);
+        }, { once: true });
+
+      } catch (err) {
+        console.error("Error accessing camera:", err);
+        let msg = "Failed to access camera.";
+        if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+          msg += " Permission was denied. Allow camera access in the browser settings and refresh.";
+        }
+        statusText.textContent = msg;
+        statusText.classList.remove("text-slate-400");
+        statusText.classList.add("text-rose-400");
+        camStream = null;
+      }
+    }
+
+    function stopCamera() {
+      if (intervalId !== null) {
+        clearInterval(intervalId);
+        intervalId = null;
+      }
+
+      if (camStream) {
+        camStream.getTracks().forEach(t => t.stop());
+        camStream = null;
+      }
+
+      videoEl.srcObject = null;
+      videoEl.classList.add("hidden");
+      placeholderEl.classList.remove("hidden");
+
+      startBtn.disabled = false;
+      startBtn.textContent = "🎥 Start Camera";
+      startBtn.classList.remove("bg-sky-600", "opacity-80");
+      startBtn.classList.add("bg-sky-500", "hover:bg-sky-400");
+
+      stopBtn.disabled = true;
+
+      statusText.textContent = "Camera stopped. Click \"Start Camera\" to begin again.";
+      statusText.classList.remove("text-rose-400");
+      statusText.classList.add("text-slate-400");
+    }
+
+    function captureAndSendFrame() {
+      if (!camStream || isSending) return;
+
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+      canvas.toBlob(async (blob) => {
+        if (!blob) return;
+
+        isSending = true;
+        try {
+          const formData = new FormData();
+          formData.append("image", blob, "frame.jpg"); // 'image' must match feedback_server.py
+
+          const res = await fetch("/feedback", {
+            method: "POST",
+            body: formData
+          });
+
+          if (!res.ok) {
+            console.error("Backend error", res.status);
+            emotionLabel.textContent = "Error";
+            confidenceText.textContent = "";
+            suggestionText.textContent = "Backend error. Check server logs.";
+            return;
+          }
+
+          const data = await res.json();
+
+          if (data.detected_face === false) {
+            emotionLabel.textContent = "No face";
+            confidenceText.textContent = "";
+            suggestionText.textContent = data.message || "Make sure your face is visible to the camera.";
+            return;
+          }
+
+          if (data.emotion) {
+            emotionLabel.textContent = data.emotion;
+          } else {
+            emotionLabel.textContent = "--";
+          }
+
+          if (typeof data.confidence === "number") {
+            const pct = (data.confidence * 100).toFixed(1);
+            confidenceText.textContent = `Confidence: ${pct}%`;
+          } else {
+            confidenceText.textContent = "";
+          }
+
+          if (data.suggestion) {
+            suggestionText.textContent = data.suggestion;
+          } else {
+            suggestionText.textContent = "Maintain a neutral, relaxed expression.";
+          }
+
+        } catch (err) {
+          console.error("Request failed:", err);
+          emotionLabel.textContent = "Error";
+          confidenceText.textContent = "";
+          suggestionText.textContent = "Network error. Check if the backend is running.";
+        } finally {
+          isSending = false;
+        }
+      }, "image/jpeg", 0.8);
+    }
+
+    startBtn.addEventListener("click", startCamera);
+    stopBtn.addEventListener("click", stopCamera);
+  </script>
+
+</body>
+</html>
